@@ -228,7 +228,7 @@ function isDiscordRunning(): Promise<boolean> {
     return clientNames.some((clientName) =>
       systemEvents.processes[clientName]?.exists()
     );
-  }, ["Discord", "Discord PTB", "Discord Canary", "Vesktop"]);
+  }, ["Discord", "Discord PTB", "Discord Canary", "Vesktop", "Equibop"]);
 }
 
 function getMusicStatus(
