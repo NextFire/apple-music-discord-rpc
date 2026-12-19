@@ -8,8 +8,8 @@ class AppleMusicDiscordRPC {
     iTunes: "979297966739300416",
     Music: "773825528921849856",
   };
-  // Increment after TrackExtras update
-  static readonly KV_VERSION = 3;
+  // Increment after TrackExtras or lookup logic updates.
+  static readonly KV_VERSION = 4;
 
   /**
    * @private Use `AppleMusicDiscordRPC.create()` instead.
@@ -375,8 +375,9 @@ async function iTunesSearch(
 // exactly and whose artist contains the track's artist. Artist and album
 // names are localized in the JP store, so this uses the US store.
 async function iTunesAlbumSearch(
-  { name, artist, album }: iTunesProperties,
+  properties: iTunesProperties,
 ): Promise<iTunesSearchResult | undefined> {
+  const { artist, album } = properties;
   const params = new URLSearchParams({
     media: "music",
     entity: "song",
@@ -399,9 +400,7 @@ async function iTunesAlbumSearch(
   if (new Set(hits.map((r) => r.collectionId)).size !== 1) {
     return undefined;
   }
-  const nameLower = name.toLowerCase();
-  return hits.find((r) => r.trackName.toLowerCase().includes(nameLower)) ??
-    albumResult(hits[0]);
+  return hits.find((r) => trackMatches(properties, r)) ?? albumResult(hits[0]);
 }
 
 // Song results' collectionViewUrl selects that song (?i=); drop it so the
@@ -419,19 +418,25 @@ function findMatchingResult(
   if (!json || json.resultCount === 0) {
     return undefined;
   }
-  if (json.resultCount === 1) {
-    return json.results[0];
-  }
-  // Multiple results: find the one matching album and track name
-  // Use includes() for flexibility with imported songs' formatting
   const albumLower = properties.album.toLowerCase();
-  const nameLower = properties.name.toLowerCase();
   return json.results.find(
     (r) =>
       r.collectionName.toLowerCase().includes(albumLower) &&
-      r.trackName.toLowerCase().includes(nameLower) &&
-      durationMatches(properties, r),
+      trackMatches(properties, r),
   );
+}
+
+function trackMatches(
+  properties: iTunesProperties,
+  result: iTunesSearchResult,
+): boolean {
+  return normalizeTrackName(result.trackName) ===
+      normalizeTrackName(properties.name) &&
+    durationMatches(properties, result);
+}
+
+function normalizeTrackName(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 // Cover and tribute albums can contain both the album and the track name
