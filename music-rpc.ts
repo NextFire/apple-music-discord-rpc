@@ -309,7 +309,7 @@ async function fetchTrackExtras(
   // The artist and album search checks both, so try it before the looser
   // combined search, which can pick covers and tribute albums.
   let result: iTunesSearchResult | undefined;
-  for (const mode of ["album", "track"] as const) {
+  for (const mode of ["artist-album", "artist-track", "track-only"] as const) {
     for (const country of ITUNES_STOREFRONTS) {
       try {
         result = await iTunesSearch(properties, country, mode);
@@ -354,12 +354,16 @@ async function fetchTrackExtras(
 async function iTunesSearch(
   properties: iTunesProperties,
   country: iTunesCountry,
-  mode: "album" | "track",
+  mode: "artist-album" | "artist-track" | "track-only",
 ): Promise<iTunesSearchResult | undefined> {
-  const { name, artist, album } = properties;
-  const term = mode === "album"
-    ? `${artist} ${album}`
-    : `${name} ${artist} ${album}`;
+  const { name, artist, album, albumArtist } = properties;
+  const searchArtist = albumArtist?.trim() || artist;
+  const term =
+    (mode === "artist-album"
+      ? `${searchArtist} ${album}`
+      : mode === "artist-track"
+      ? `${name} ${searchArtist}`
+      : name).normalize("NFKC");
   const params = new URLSearchParams({
     media: "music",
     entity: "song",
@@ -374,9 +378,28 @@ async function iTunesSearch(
     const resp = await fetch(url);
     if (resp.ok) {
       const json = await resp.json() as iTunesSearchResponse;
-      return mode === "album"
+      const match = mode === "artist-album"
         ? findMatchingAlbum(properties, json)
         : findMatchingResult(properties, json);
+      console.log(
+        "iTunes results (%s, %s): %d, accepted: %s",
+        mode,
+        country,
+        json.resultCount,
+        Boolean(match),
+      );
+      if (!match && json.resultCount > 0) {
+        console.log(
+          "iTunes rejected: album=%d, title=%d, duration=%d",
+          json.results.filter((r) => !albumMatches(properties, r)).length,
+          json.results.filter((r) =>
+            normalizeTrackName(r.trackName) !==
+              normalizeTrackName(properties.name)
+          ).length,
+          json.results.filter((r) => !durationMatches(properties, r)).length,
+        );
+      }
+      return match;
     }
     console.error(
       "Failed to fetch from iTunes API: %s %s",
@@ -396,13 +419,13 @@ function findMatchingAlbum(
   properties: iTunesProperties,
   json: iTunesSearchResponse,
 ): iTunesSearchResult | undefined {
-  const { artist, album } = properties;
-  const albumLower = album.toLowerCase();
-  const artistLower = artist.toLowerCase();
+  const artist = normalizeTrackName(
+    properties.albumArtist?.trim() || properties.artist,
+  );
   const hits = json.results.filter(
     (r) =>
-      r.collectionName.toLowerCase() === albumLower &&
-      r.artistName.toLowerCase().includes(artistLower),
+      albumMatches(properties, r) &&
+      normalizeTrackName(r.artistName).includes(artist),
   );
   if (new Set(hits.map((r) => r.collectionId)).size !== 1) {
     return undefined;
@@ -425,11 +448,8 @@ function findMatchingResult(
   if (!json || json.resultCount === 0) {
     return undefined;
   }
-  const albumLower = properties.album.toLowerCase();
   return json.results.find(
-    (r) =>
-      r.collectionName.toLowerCase().includes(albumLower) &&
-      trackMatches(properties, r),
+    (r) => albumMatches(properties, r) && trackMatches(properties, r),
   );
 }
 
@@ -443,7 +463,16 @@ function trackMatches(
 }
 
 function normalizeTrackName(name: string): string {
-  return name.trim().replace(/\s+/g, " ").toLowerCase();
+  return name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function albumMatches(
+  properties: iTunesProperties,
+  result: iTunesSearchResult,
+): boolean {
+  const normalize = (name: string) =>
+    normalizeTrackName(name).replace(/\s+-\s+(ep|single)$/, "");
+  return normalize(properties.album) === normalize(result.collectionName);
 }
 
 // Cover and tribute albums can contain both the album and the track name
@@ -523,6 +552,7 @@ interface iTunesProperties {
   persistentID: string;
   name: string;
   artist: string;
+  albumArtist?: string;
   album: string;
   year: number;
   duration?: number;
@@ -555,5 +585,9 @@ interface iTunesSearchResult {
 }
 //#endregion
 
-const client = await AppleMusicDiscordRPC.create();
-await client.run();
+export { findMatchingAlbum, findMatchingResult };
+
+if (import.meta.main) {
+  const client = await AppleMusicDiscordRPC.create();
+  await client.run();
+}
