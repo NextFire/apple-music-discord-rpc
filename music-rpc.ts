@@ -455,14 +455,14 @@ function durationMatches(
 async function uploadedLocalArtworkUrl(
   appName: iTunesAppName,
 ): Promise<{ url: string; expiresAt: number } | undefined> {
-  const localArtwork = await getAlbumArtwork(appName);
-  if (!localArtwork) {
-    return undefined;
-  }
   try {
+    const localArtwork = await getAlbumArtwork(appName);
+    if (!localArtwork) {
+      return undefined;
+    }
     return await litterboxUpload(localArtwork);
   } catch (err) {
-    console.error("Failed to upload local artwork:", err);
+    console.error("Failed to retrieve or upload local artwork:", err);
     return undefined;
   }
 }
