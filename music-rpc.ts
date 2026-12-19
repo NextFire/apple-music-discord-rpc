@@ -585,8 +585,6 @@ interface iTunesSearchResult {
 }
 //#endregion
 
-export { findMatchingAlbum, findMatchingResult };
-
 if (import.meta.main) {
   const client = await AppleMusicDiscordRPC.create();
   await client.run();
