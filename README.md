@@ -11,7 +11,9 @@ Works with local tracks and the Apple Music streaming service.
 - No status bar icon clutter
 - Small and (relatively) easy-to-understand script
 - Presence is enabled only when music is actually playing
-- Apple Music matching
+- Apple Music matching across US and JP storefronts, with album-artist and
+  title-only fallbacks; Unicode width and EP/Single suffix differences are
+  ignored
 - Local artwork temporary upload on litterbox.catbox.moe as a fallback
 
 <img width="230" height="47" alt="image" src="https://github.com/user-attachments/assets/2e168586-4202-46a3-a2d5-0e4e499ecdc6" />

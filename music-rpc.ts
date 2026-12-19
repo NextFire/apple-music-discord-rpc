@@ -8,8 +8,8 @@ class AppleMusicDiscordRPC {
     iTunes: "979297966739300416",
     Music: "773825528921849856",
   };
-  // Increment after TrackExtras update
-  static readonly KV_VERSION = 3;
+  // Increment after TrackExtras or lookup logic updates.
+  static readonly KV_VERSION = 4;
 
   /**
    * @private Use `AppleMusicDiscordRPC.create()` instead.
@@ -213,9 +213,6 @@ class AppleMusicDiscordRPC {
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-
-const client = await AppleMusicDiscordRPC.create();
-await client.run();
 //#endregion
 
 //#region JXA
@@ -302,12 +299,27 @@ async function getAlbumArtwork(
 //#endregion
 
 //#region Extras
+const ITUNES_STOREFRONTS = ["US", "JP"] as const;
+type iTunesCountry = typeof ITUNES_STOREFRONTS[number];
+
 async function fetchTrackExtras(
   appName: iTunesAppName,
   properties: iTunesProperties,
 ): Promise<TrackExtras> {
-  const json = await iTunesSearch(properties);
-  const result = findMatchingResult(properties, json);
+  // The artist and album search checks both, so try it before the looser
+  // combined search, which can pick covers and tribute albums.
+  let result: iTunesSearchResult | undefined;
+  for (const mode of ["artist-album", "artist-track", "track-only"] as const) {
+    for (const country of ITUNES_STOREFRONTS) {
+      try {
+        result = await iTunesSearch(properties, country, mode);
+      } catch (err) {
+        console.error("Failed to search iTunes %s (%s):", mode, country, err);
+      }
+      if (result) break;
+    }
+    if (result) break;
+  }
 
   // If no results and album has parenthetical suffix, retry without it
   // e.g. "Album (Deluxe Edition)" -> "Album"
@@ -331,37 +343,102 @@ async function fetchTrackExtras(
     extras.expiresAt = uploaded?.expiresAt;
   }
 
+  // Don't cache a miss forever: retry the lookup later.
+  if (!extras.artworkUrl) {
+    extras.expiresAt = Date.now() + 60 * 60 * 1000; // 1 hour
+  }
+
   return extras;
 }
 
 async function iTunesSearch(
-  { name, artist, album }: iTunesProperties,
-): Promise<iTunesSearchResponse | undefined> {
+  properties: iTunesProperties,
+  country: iTunesCountry,
+  mode: "artist-album" | "artist-track" | "track-only",
+): Promise<iTunesSearchResult | undefined> {
+  const { name, artist, album, albumArtist } = properties;
+  const searchArtist = albumArtist?.trim() || artist;
+  const term =
+    (mode === "artist-album"
+      ? `${searchArtist} ${album}`
+      : mode === "artist-track"
+      ? `${name} ${searchArtist}`
+      : name).normalize("NFKC");
   const params = new URLSearchParams({
     media: "music",
     entity: "song",
-    term: `${name} ${artist} ${album}`,
-    // default to Japan store for more comprehensive results
-    // western + asian music
-    country: "JP",
+    term,
+    country,
   });
   const url = `https://itunes.apple.com/search?${params}`;
   console.log("iTunes search", url);
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const attempts = 3;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const resp = await fetch(url);
     if (resp.ok) {
-      const json = await resp.json();
-      return json as iTunesSearchResponse;
+      const json = await resp.json() as iTunesSearchResponse;
+      const match = mode === "artist-album"
+        ? findMatchingAlbum(properties, json)
+        : findMatchingResult(properties, json);
+      console.log(
+        "iTunes results (%s, %s): %d, accepted: %s",
+        mode,
+        country,
+        json.resultCount,
+        Boolean(match),
+      );
+      if (!match && json.resultCount > 0) {
+        console.log(
+          "iTunes rejected: album=%d, title=%d, duration=%d",
+          json.results.filter((r) => !albumMatches(properties, r)).length,
+          json.results.filter((r) =>
+            normalizeTrackName(r.trackName) !==
+              normalizeTrackName(properties.name)
+          ).length,
+          json.results.filter((r) => !durationMatches(properties, r)).length,
+        );
+      }
+      return match;
     }
     console.error(
       "Failed to fetch from iTunes API: %s %s",
       resp.statusText,
       url,
     );
-    resp.body?.cancel();
-    await sleep(200);
+    await resp.body?.cancel();
+    if (attempt < attempts) {
+      await sleep(200);
+    }
   }
+}
+
+// Search the artist and album, keeping only results whose album name matches
+// exactly and whose artist contains the track's artist.
+function findMatchingAlbum(
+  properties: iTunesProperties,
+  json: iTunesSearchResponse,
+): iTunesSearchResult | undefined {
+  const artist = normalizeTrackName(
+    properties.albumArtist?.trim() || properties.artist,
+  );
+  const hits = json.results.filter(
+    (r) =>
+      albumMatches(properties, r) &&
+      normalizeTrackName(r.artistName).includes(artist),
+  );
+  if (new Set(hits.map((r) => r.collectionId)).size !== 1) {
+    return undefined;
+  }
+  return hits.find((r) => trackMatches(properties, r)) ?? albumResult(hits[0]);
+}
+
+// Song results' collectionViewUrl selects that song (?i=); drop it so the
+// links open the album rather than a different track.
+function albumResult(r: iTunesSearchResult): iTunesSearchResult {
+  const url = new URL(r.collectionViewUrl);
+  url.searchParams.delete("i");
+  return { ...r, collectionViewUrl: url.href, trackViewUrl: url.href };
 }
 
 function findMatchingResult(
@@ -371,31 +448,57 @@ function findMatchingResult(
   if (!json || json.resultCount === 0) {
     return undefined;
   }
-  if (json.resultCount === 1) {
-    return json.results[0];
-  }
-  // Multiple results: find the one matching album and track name
-  // Use includes() for flexibility with imported songs' formatting
-  const albumLower = properties.album.toLowerCase();
-  const nameLower = properties.name.toLowerCase();
   return json.results.find(
-    (r) =>
-      r.collectionName.toLowerCase().includes(albumLower) &&
-      r.trackName.toLowerCase().includes(nameLower),
+    (r) => albumMatches(properties, r) && trackMatches(properties, r),
   );
+}
+
+function trackMatches(
+  properties: iTunesProperties,
+  result: iTunesSearchResult,
+): boolean {
+  return normalizeTrackName(result.trackName) ===
+      normalizeTrackName(properties.name) &&
+    durationMatches(properties, result);
+}
+
+function normalizeTrackName(name: string): string {
+  return name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function albumMatches(
+  properties: iTunesProperties,
+  result: iTunesSearchResult,
+): boolean {
+  const normalize = (name: string) =>
+    normalizeTrackName(name).replace(/\s+-\s+(ep|single)$/, "");
+  return normalize(properties.album) === normalize(result.collectionName);
+}
+
+// Cover and tribute albums can contain both the album and the track name
+// (e.g. "MCP Performs the 1975: A Brief Inquiry Into Online Relationships");
+// their tracks rarely have the same length as the playing one.
+function durationMatches(
+  { duration }: iTunesProperties,
+  { trackTimeMillis }: iTunesSearchResult,
+): boolean {
+  if (!duration || !trackTimeMillis) {
+    return true;
+  }
+  return Math.abs(trackTimeMillis / 1000 - duration) <= 5;
 }
 
 async function uploadedLocalArtworkUrl(
   appName: iTunesAppName,
 ): Promise<{ url: string; expiresAt: number } | undefined> {
-  const localArtwork = await getAlbumArtwork(appName);
-  if (!localArtwork) {
-    return undefined;
-  }
   try {
+    const localArtwork = await getAlbumArtwork(appName);
+    if (!localArtwork) {
+      return undefined;
+    }
     return await litterboxUpload(localArtwork);
   } catch (err) {
-    console.error("Failed to upload local artwork:", err);
+    console.error("Failed to retrieve or upload local artwork:", err);
     return undefined;
   }
 }
@@ -449,6 +552,7 @@ interface iTunesProperties {
   persistentID: string;
   name: string;
   artist: string;
+  albumArtist?: string;
   album: string;
   year: number;
   duration?: number;
@@ -470,6 +574,9 @@ interface iTunesSearchResponse {
 
 interface iTunesSearchResult {
   trackName: string;
+  trackTimeMillis?: number;
+  artistName: string;
+  collectionId: number;
   collectionName: string;
   artworkUrl100: string;
   artistViewUrl: string;
@@ -477,3 +584,10 @@ interface iTunesSearchResult {
   trackViewUrl: string;
 }
 //#endregion
+
+export { findMatchingAlbum, findMatchingResult };
+
+if (import.meta.main) {
+  const client = await AppleMusicDiscordRPC.create();
+  await client.run();
+}
