@@ -13,7 +13,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') != true
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: denoland/setup-deno@v2
       - run: deno fmt --check
       - run: deno lint
@@ -26,7 +26,7 @@ jobs:
     env:
       flags: --allow-env --allow-run --allow-net --allow-read --allow-write --allow-ffi --allow-import --unstable-kv
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Get commit SHA
         id: version
         run: echo commit_sha=$(git log -n1 --format='%h') >> "$GITHUB_OUTPUT"
@@ -36,7 +36,7 @@ jobs:
           deno compile ${{ env.flags }} --target x86_64-apple-darwin music-rpc.ts
           mv music-rpc music-rpc-${{ steps.version.outputs.commit_sha }}-x86_64-apple-darwin
       - name: Upload x86_64
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: music-rpc-${{ steps.version.outputs.commit_sha }}-x86_64-apple-darwin
           path: music-rpc-${{ steps.version.outputs.commit_sha }}-x86_64-apple-darwin
@@ -45,7 +45,7 @@ jobs:
           deno compile ${{ env.flags }} --target aarch64-apple-darwin music-rpc.ts
           mv music-rpc music-rpc-${{ steps.version.outputs.commit_sha }}-aarch64-apple-darwin
       - name: Upload aarch64
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: music-rpc-${{ steps.version.outputs.commit_sha }}-aarch64-apple-darwin
           path: music-rpc-${{ steps.version.outputs.commit_sha }}-aarch64-apple-darwin
