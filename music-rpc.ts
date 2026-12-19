@@ -213,9 +213,6 @@ class AppleMusicDiscordRPC {
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-
-const client = await AppleMusicDiscordRPC.create();
-await client.run();
 //#endregion
 
 //#region JXA
@@ -302,14 +299,27 @@ async function getAlbumArtwork(
 //#endregion
 
 //#region Extras
+const ITUNES_STOREFRONTS = ["US", "JP"] as const;
+type iTunesCountry = typeof ITUNES_STOREFRONTS[number];
+
 async function fetchTrackExtras(
   appName: iTunesAppName,
   properties: iTunesProperties,
 ): Promise<TrackExtras> {
   // The artist and album search checks both, so try it before the looser
   // combined search, which can pick covers and tribute albums.
-  const result = await iTunesAlbumSearch(properties) ??
-    findMatchingResult(properties, await iTunesSearch(properties));
+  let result: iTunesSearchResult | undefined;
+  for (const mode of ["album", "track"] as const) {
+    for (const country of ITUNES_STOREFRONTS) {
+      try {
+        result = await iTunesSearch(properties, country, mode);
+      } catch (err) {
+        console.error("Failed to search iTunes %s (%s):", mode, country, err);
+      }
+      if (result) break;
+    }
+    if (result) break;
+  }
 
   // If no results and album has parenthetical suffix, retry without it
   // e.g. "Album (Deluxe Edition)" -> "Album"
@@ -342,54 +352,51 @@ async function fetchTrackExtras(
 }
 
 async function iTunesSearch(
-  { name, artist, album }: iTunesProperties,
-): Promise<iTunesSearchResponse | undefined> {
+  properties: iTunesProperties,
+  country: iTunesCountry,
+  mode: "album" | "track",
+): Promise<iTunesSearchResult | undefined> {
+  const { name, artist, album } = properties;
+  const term = mode === "album"
+    ? `${artist} ${album}`
+    : `${name} ${artist} ${album}`;
   const params = new URLSearchParams({
     media: "music",
     entity: "song",
-    term: `${name} ${artist} ${album}`,
-    // default to Japan store for more comprehensive results
-    // western + asian music
-    country: "JP",
+    term,
+    country,
   });
   const url = `https://itunes.apple.com/search?${params}`;
   console.log("iTunes search", url);
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const attempts = 3;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const resp = await fetch(url);
     if (resp.ok) {
-      const json = await resp.json();
-      return json as iTunesSearchResponse;
+      const json = await resp.json() as iTunesSearchResponse;
+      return mode === "album"
+        ? findMatchingAlbum(properties, json)
+        : findMatchingResult(properties, json);
     }
     console.error(
       "Failed to fetch from iTunes API: %s %s",
       resp.statusText,
       url,
     );
-    resp.body?.cancel();
-    await sleep(200);
+    await resp.body?.cancel();
+    if (attempt < attempts) {
+      await sleep(200);
+    }
   }
 }
 
 // Search the artist and album, keeping only results whose album name matches
-// exactly and whose artist contains the track's artist. Artist and album
-// names are localized in the JP store, so this uses the US store.
-async function iTunesAlbumSearch(
+// exactly and whose artist contains the track's artist.
+function findMatchingAlbum(
   properties: iTunesProperties,
-): Promise<iTunesSearchResult | undefined> {
+  json: iTunesSearchResponse,
+): iTunesSearchResult | undefined {
   const { artist, album } = properties;
-  const params = new URLSearchParams({
-    media: "music",
-    entity: "song",
-    term: `${artist} ${album}`,
-    country: "US",
-  });
-  const resp = await fetch(`https://itunes.apple.com/search?${params}`);
-  if (!resp.ok) {
-    resp.body?.cancel();
-    return undefined;
-  }
-  const json = (await resp.json()) as iTunesSearchResponse;
   const albumLower = album.toLowerCase();
   const artistLower = artist.toLowerCase();
   const hits = json.results.filter(
@@ -547,3 +554,6 @@ interface iTunesSearchResult {
   trackViewUrl: string;
 }
 //#endregion
+
+const client = await AppleMusicDiscordRPC.create();
+await client.run();
