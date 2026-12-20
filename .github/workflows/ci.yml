@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
       - run: deno fmt --check
       - run: deno lint
         if: always()
@@ -30,7 +30,7 @@ jobs:
       - name: Get commit SHA
         id: version
         run: echo commit_sha=$(git log -n1 --format='%h') >> "$GITHUB_OUTPUT"
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
       - name: Compile x86_64
         run: |
           deno compile ${{ env.flags }} --target x86_64-apple-darwin music-rpc.ts
